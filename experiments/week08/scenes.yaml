@@ -1,0 +1,32 @@
+# Week 8 benchmark config. Boxes are [x, y, z, size_x, size_y, size_z] in metres,
+# identity orientation, in the MoveIt planning frame.
+# base/wings/waypoints are copied from task_state_machine.py @12e1afc (lines 81, 116, 160-229).
+
+group: manipulator
+
+waypoints:
+  standby: [0.2945, -1.4760, -2.1278, -1.1022, 1.5708, 0.2945]
+  Red:     [-1.0741, -1.4731, -2.2727, -0.9602, 1.5708, 0.2945]
+  Yellow:  [1.7077, -1.4731, -2.2727, -0.9602, 1.5708, 0.2945]
+  Blue:    [-2.7858, -1.3576, -2.3651, -0.9833, 1.5708, 0.2945]
+
+base:
+  table:          [0.0,   0.0,   -0.07, 2.0,  4.0,  0.10]
+  conveyor_body:  [-0.60, 0.0,   0.05,  0.35, 3.6,  0.10]
+  bin_red:        [-0.10, 0.55,  0.04,  0.38, 0.38, 0.10]
+  bin_yellow:     [-0.10, -0.55, 0.04,  0.38, 0.38, 0.10]
+  bin_blue:       [0.50,  0.0,   0.04,  0.38, 0.38, 0.10]
+  ur_control_box: [0.35,  0.48,  0.19,  0.24, 0.32, 0.42]
+
+wings:   # S1 only
+  shield_left:  [-0.38,  0.51, 0.18, 0.08, 0.58, 0.36]
+  shield_right: [-0.38, -0.51, 0.18, 0.08, 0.58, 0.36]
+
+# S2-S4: full-height wall replaces the wings. Starting numbers from plan D10, verify vs UR10e reach.
+wall: {x: -0.38, height: 1.5, half_width: 1.4, thickness: 0.08}
+
+scenes:
+  S1: {wings: true}
+  S2: {gap: 0.44}   # current bay width
+  S3: {gap: 0.35}   # measured min 0.327 (mingap, tol 5 mm) + ~0.023 margin; margin is a team choice
+  S4: {gap: 0.0}    # closed wall, failure-handling only (D11)
