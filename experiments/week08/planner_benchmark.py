@@ -65,7 +65,7 @@ def classify(start_ok, goal_ok, ok, code):
         return "goal_invalid"
     if ok:
         return "success"
-    return "no_path_timeout" if code == "TIMED_OUT" else "other"
+    return "no_path_timeout" if code in ("TIMED_OUT", "PLANNING_FAILED") else "other"  # RRT* ends its 5 s budget with PLANNING_FAILED
 
 
 def selftest():
@@ -94,7 +94,8 @@ def selftest():
     assert classify(True, False, False, "TIMED_OUT") == "goal_invalid"
     assert classify(True, True, False, "TIMED_OUT") == "no_path_timeout"
     assert classify(True, True, True, "SUCCESS") == "success"
-    assert classify(True, True, False, "PLANNING_FAILED") == "other"
+    assert classify(True, True, False, "PLANNING_FAILED") == "no_path_timeout"
+    assert classify(True, True, False, "INCOMPLETE") == "other"
     print("selftest ok")
 
 
