@@ -1,0 +1,5 @@
+{
+ "min_gap_m": 0.3266,
+ "tolerance_m": 0.005,
+ "n_states": 36
+}

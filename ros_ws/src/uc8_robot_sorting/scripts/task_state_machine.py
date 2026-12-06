@@ -121,7 +121,7 @@ class TaskStateMachine:
 
         # Experiment logging
         self.trial_counter = 0
-        self.csv_path = "/home/kduy/RoboticProject/project_blueprint/experiments/week04/trials.csv"
+        self.csv_path = os.path.expanduser("~/uc8_logs/trials.csv")
         os.makedirs(os.path.dirname(self.csv_path), exist_ok=True)
         self.init_csv()
 
