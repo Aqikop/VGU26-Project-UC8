@@ -1,0 +1,2 @@
+point,true_x,true_y,true_z,vis_x,vis_y,vis_z,err_xy_mm,err_3d_mm,result
+1,-0.7,0.12,0.18,-0.6992475428883207,0.1218840885230317,0.18,2.0,2.0,ok
