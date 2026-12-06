@@ -22,6 +22,7 @@ import time
 from geometry_msgs.msg import Pose, Point, Quaternion
 from std_msgs.msg import String, Header
 from sensor_msgs.msg import CompressedImage
+from localization import pix_to_base, StableCentroid
 
 
 class VisionDetectorNode:
@@ -76,6 +77,7 @@ class VisionDetectorNode:
         self.last_reported_time = 0.0
         self.report_cooldown_s = 2.0 # Minimum cooldown before reporting same target
         self.last_detected_color = None
+        self.stable = StableCentroid()  # publish only when the cube is at rest
 
         # 4. Publishers & Subscribers
         self.pose_pub = rospy.Publisher("/detected_object_pose", Pose, queue_size=5)
@@ -153,9 +155,7 @@ class VisionDetectorNode:
                     # Perspective mapping to Robot Base Coordinates (FLU frame):
                     # - Pixel displacement in horizontal axis (cx - center_u) maps to ROS -Y
                     # - Pixel displacement in vertical axis (cy - center_v) maps to ROS -X
-                    ros_x = self.base_pick_x - (cy_px - self.camera_center_v) * self.meters_per_pixel
-                    ros_y = self.base_pick_y - (cx_px - self.camera_center_u) * self.meters_per_pixel
-                    ros_z = self.base_pick_z
+                    ros_x, ros_y, ros_z = pix_to_base(cx_px, cy_px)
 
                     detected_objects.append({
                         "color": color_name,
@@ -192,7 +192,7 @@ class VisionDetectorNode:
                 target = valid_picks[0]
 
                 now = time.time()
-                if (now - self.last_reported_time) > self.report_cooldown_s:
+                if self.stable.update(target["cx"], target["cy"]) and (now - self.last_reported_time) > self.report_cooldown_s:
                     self.last_reported_time = now
                     self.last_detected_color = target["color"]
 
@@ -207,6 +207,8 @@ class VisionDetectorNode:
                     self.type_pub.publish(type_msg)
 
                     rospy.loginfo(f"[OpenCV Detection] Pick Target: {target['color']} at ROS X={target['ros_x']:.3f}m, Y={target['ros_y']:.3f}m, Z={target['ros_z']:.3f}m (Area: {target['area']:.0f}px)")
+            else:
+                self.stable.reset()
 
             # 6. Publish annotated debug stream for RViz / rqt_image_view
             encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 75]
