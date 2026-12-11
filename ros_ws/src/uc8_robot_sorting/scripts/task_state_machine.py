@@ -22,6 +22,7 @@ from std_msgs.msg import String, Bool
 from std_srvs.srv import Trigger, TriggerResponse
 from planner_chain import plan_transit, PLANNER_CHAIN
 from hold import HoldGate
+from test_block import configure_test_block
 
 
 class TaskStateMachine:
@@ -150,6 +151,14 @@ class TaskStateMachine:
 
         # 3. Load 3D physical obstacles into MoveIt Planning Scene
         self.setup_workcell_obstacles()
+
+        # 4. Test block goes in LAST, after the scene cleanup and obstacle setup
+        mode = rospy.get_param("~test_block_mode", "off")
+        if mode not in ("off", "blocked"):
+            rospy.logerr(f"test_block_mode {mode} not supported yet; using off")
+            mode = "off"
+        configure_test_block(self.scene, mode, None, (-0.1, 0.55, 0.35), self.planning_frame)
+        rospy.loginfo(f"[TestBlock] mode={mode}")
         rospy.loginfo("[*] Task State Machine is ready in STANDBY state (Option 1: Front Pick - Flanking Bins)...")
 
     def setup_workcell_obstacles(self):
