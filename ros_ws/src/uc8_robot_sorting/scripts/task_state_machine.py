@@ -19,6 +19,9 @@ import moveit_commander
 import tf.transformations as tf_trans
 from geometry_msgs.msg import Pose, PoseStamped, Point, Quaternion
 from std_msgs.msg import String, Bool
+from std_srvs.srv import Trigger, TriggerResponse
+from planner_chain import plan_transit, PLANNER_CHAIN
+from hold import HoldGate
 
 
 class TaskStateMachine:
@@ -69,6 +72,9 @@ class TaskStateMachine:
         self.latest_type = None
         self.pose_time = 0.0
         self.is_busy = False
+
+        self.hold = HoldGate()
+        rospy.Service("/uc8/reset_hold", Trigger, self.handle_reset)
 
         # Altitude configuration parameters
         self.pregrasp_offset_z = 0.16 # 16cm above object center (hovering 10cm above cube top)
@@ -245,6 +251,28 @@ class TaskStateMachine:
             if point.accelerations:
                 point.accelerations = [a * (factor * factor) for a in point.accelerations]
         return traj
+
+    def handle_reset(self, _req):
+        ok = self.hold.reset()
+        return TriggerResponse(success=ok, message="hold cleared" if ok else "not holding")
+
+    def chain_leg(self, goal_joints, label):
+        """Cartesian failed: plan with the planner chain. On failure hold until
+        /uc8/reset_hold, then retry the same leg."""
+        try:
+            while not rospy.is_shutdown():
+                res = plan_transit(self.group, goal_joints)
+                rospy.loginfo(f"[Chain {label}] outcome={res.outcome} planner_used={res.planner_used or '-'} attempts={res.attempts}")
+                if res.success:
+                    return self.group.execute(self.scale_trajectory_speed(res.plan, self.speed_multiplier), wait=True)
+                self.hold.enter(res.outcome, [a[0] for a in res.attempts])
+                rospy.logerr(f"HOLD at {label}: {self.hold.reason}. Call /uc8/reset_hold to retry.")
+                while self.hold.holding and not rospy.is_shutdown():
+                    rospy.sleep(0.2)
+            raise RuntimeError(f"shutdown while holding at {label}")
+        finally:
+            self.group.allow_replanning(True)
+            self.group.set_planner_id(PLANNER_CHAIN[0])
 
     def move_to_joints(self, target_joints):
         """Plan and execute joint trajectory with collision avoidance and speed scaling"""
@@ -463,6 +491,8 @@ class TaskStateMachine:
             speed_factor = 2.2 if object_type == "Blue" else self.speed_multiplier
             transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor)
             if not transit_ok:
+                transit_ok = self.chain_leg(self.bin_joints.get(object_type, self.bin_joints["Yellow"]), "MOVE_TO_BIN")
+            if not transit_ok:
                 rospy.logwarn("[STATE: MOVE_TO_BIN] Blended trajectory failed, falling back to 4-leg step trajectory...")
                 curr_p = self.group.get_current_pose().pose
                 if curr_p.position.z < 0.20:
@@ -525,6 +555,8 @@ class TaskStateMachine:
             return_waypoints.append(Pose(position=Point(x=-0.60, y=0.00, z=0.42), orientation=o_standby))
 
             return_ok = self.move_cartesian_trajectory(return_waypoints, min_fraction=0.85, speed_factor=speed_factor)
+            if not return_ok:
+                return_ok = self.chain_leg(self.standby_joints, "READY")
             if not return_ok:
                 rospy.logwarn("[STATE: READY] Blended return failed, falling back to 3-leg return...")
                 up_pose = Pose(position=Point(curr_p.position.x, curr_p.position.y, z_apex), orientation=o_bin)
