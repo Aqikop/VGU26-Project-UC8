@@ -154,6 +154,8 @@ class TaskStateMachine:
 
         # 4. Test block goes in LAST, after the scene cleanup and obstacle setup
         mode = rospy.get_param("~test_block_mode", "off")
+        if mode is False:  # rosparam parses the word off as False
+            mode = "off"
         if mode not in ("off", "blocked"):
             rospy.logerr(f"test_block_mode {mode} not supported yet; using off")
             mode = "off"
