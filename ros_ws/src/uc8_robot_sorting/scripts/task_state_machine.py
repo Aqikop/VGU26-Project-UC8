@@ -128,7 +128,8 @@ class TaskStateMachine:
 
         # Experiment logging
         self.trial_counter = 0
-        self.csv_path = os.path.expanduser("~/uc8_logs/trials.csv")
+        self.csv_path = os.path.expanduser("~/uc8_logs/trials_m2.csv")
+        self.cycle_chain = []  # (label, outcome, planner_used) per chain call this cycle
         os.makedirs(os.path.dirname(self.csv_path), exist_ok=True)
         self.init_csv()
 
@@ -273,6 +274,7 @@ class TaskStateMachine:
         try:
             while not rospy.is_shutdown():
                 res = plan_transit(self.group, goal_joints)
+                self.cycle_chain.append((label, res.outcome, res.planner_used or "none"))
                 rospy.loginfo(f"[Chain {label}] outcome={res.outcome} planner_used={res.planner_used or '-'} attempts={res.attempts}")
                 if res.success:
                     return self.group.execute(self.scale_trajectory_speed(res.plan, self.speed_multiplier), wait=True)
@@ -374,13 +376,19 @@ class TaskStateMachine:
         if not os.path.exists(self.csv_path):
             with open(self.csv_path, mode="w", newline="") as f:
                 writer = csv.writer(f)
-                writer.writerow(["trial_id", "timestamp", "object_type", "grasp_success", "place_success", "cycle_time_s", "failure_stage"])
+                writer.writerow(["trial_id", "timestamp", "object_type", "grasp_success", "place_success", "cycle_time_s", "failure_stage",
+                                 "planner_used", "fallback_used", "plan_outcome"])
 
     def record_trial(self, trial_id, obj_type, grasp_ok, place_ok, cycle_time, fail_stage):
         with open(self.csv_path, mode="a", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow([trial_id, time.strftime("%Y-%m-%d %H:%M:%S"), obj_type, grasp_ok, place_ok, f"{cycle_time:.2f}", fail_stage])
+            chain = list(self.cycle_chain)
+            bad = [c[1] for c in chain if c[1] != "success"]
+            planners = ";".join(c[2] for c in chain) if chain else "cartesian"
+            writer.writerow([trial_id, time.strftime("%Y-%m-%d %H:%M:%S"), obj_type, grasp_ok, place_ok,
+                             f"{cycle_time:.2f}", fail_stage, planners, bool(chain), bad[0] if bad else "success"])
         rospy.loginfo(f"[QA Log] Recorded Trial #{trial_id} to {self.csv_path}")
+        self.cycle_chain = []
 
     def pose_callback(self, msg):
         with self.lock:
