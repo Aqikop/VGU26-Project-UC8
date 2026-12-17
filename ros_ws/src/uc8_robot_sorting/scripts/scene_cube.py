@@ -28,15 +28,17 @@ class SceneCube:
         self._pose_silence_s = pose_silence_s
         self._grasp_timeout_s = grasp_timeout_s
         self._last_pose_t = None
+        self._last_pose = None
         self._grasp_sent_t = None         # set while waiting for status True
         self._release_sent = False
 
     def on_pose(self, t, pose):
         if self.state == State.ATTACHED:
             return []                     # the next cube's pose must not move the carried one
+        same = self.state == State.IN_SCENE and pose == self._last_pose
         self.state = State.IN_SCENE
-        self._last_pose_t = t
-        return [(ADD_OR_MOVE, pose)]
+        self._last_pose_t, self._last_pose = t, pose
+        return [] if same else [(ADD_OR_MOVE, pose)]
 
     def on_grasp_command(self, t):
         if self.holding:

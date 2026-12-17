@@ -85,6 +85,13 @@ class TestSceneCube(unittest.TestCase):
         self.assertEqual(c.on_status(15.1, False), [(DETACH, None), (REMOVE, None)])
         self.assertEqual(c.on_pose(16.0, P2), [(ADD_OR_MOVE, P2)])   # stream re-adds the cube
 
+    def test_same_pose_is_not_resent_but_refreshes_silence(self):
+        c = SceneCube()
+        c.on_pose(0.0, P1)
+        self.assertEqual(c.on_pose(0.2, P1), [])
+        self.assertEqual(c.tick(5.1), [])                            # silence clock restarted at 0.2
+        self.assertEqual(c.tick(5.3), [(REMOVE, None)])
+
     def test_grasp_command_without_cube_warns(self):
         self.assertEqual(names(SceneCube().on_grasp_command(0.0)), [WARN])
 

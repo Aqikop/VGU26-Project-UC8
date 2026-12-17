@@ -23,6 +23,8 @@ from std_srvs.srv import Trigger, TriggerResponse
 from planner_chain import plan_transit, PLANNER_CHAIN
 from hold import HoldGate
 from test_block import configure_test_block
+from scene_cube import SceneCube
+from scene_cube_adapter import SceneCubeAdapter
 
 
 class TaskStateMachine:
@@ -133,6 +135,10 @@ class TaskStateMachine:
         os.makedirs(os.path.dirname(self.csv_path), exist_ok=True)
         self.init_csv()
 
+        # Scene cube: stays None until the scene cleanup below has run
+        self.cube = None
+        self.cube_lock = threading.Lock()
+
         # Publishers & Subscribers
         self.gripper_pub = rospy.Publisher("/ur10e/gripper_command", Bool, queue_size=1)
         rospy.Subscriber("/detected_object_pose", Pose, self.pose_callback, queue_size=5)
@@ -146,6 +152,12 @@ class TaskStateMachine:
             self.scene.remove_attached_object(self.eef_link, obj)
             self.scene.remove_world_object(obj)
         time.sleep(0.4)
+
+        # 1b. Scene cube starts after the cleanup, which would otherwise desync it
+        self.cube_adapter = SceneCubeAdapter(self.eef_link)
+        self.cube = SceneCube()
+        rospy.Subscriber("/ur10e/gripper_status", Bool, self.status_callback, queue_size=5)
+        rospy.Timer(rospy.Duration(0.5), lambda _e: self.scene_cube("tick"))
 
         # 2. Move robot to safe STANDBY joint pose
         self.go_to_ready_pose()
@@ -394,6 +406,23 @@ class TaskStateMachine:
         with self.lock:
             self.latest_pose = msg
             self.pose_time = time.time()
+        ps = PoseStamped()
+        ps.header.frame_id = self.planning_frame
+        ps.pose = msg
+        self.scene_cube("on_pose", ps)
+
+    def status_callback(self, msg):
+        self.scene_cube("on_status", msg.data)
+
+    def scene_cube(self, event, *args):
+        """Feed one event to the scene cube and apply the MoveIt actions it returns."""
+        if self.cube is None:
+            return
+        t = time.time()
+        if event not in ("tick", "on_pose"):
+            rospy.loginfo("[SceneCube] %s %s t=%.3f", event, args, t)
+        with self.cube_lock:
+            self.cube_adapter.apply(getattr(self.cube, event)(t, *args))
 
     def type_callback(self, msg):
         with self.lock:
@@ -460,6 +489,7 @@ class TaskStateMachine:
             # -------------------------------------------------------------
             fail_stage = "GRASP"
             rospy.loginfo("[STATE: GRASP] Sending grasp command to Unity...")
+            self.scene_cube("on_grasp_command")
             self.gripper_pub.publish(Bool(data=True))
             time.sleep(0.15)
             grasp_success = True
@@ -548,6 +578,7 @@ class TaskStateMachine:
             # -------------------------------------------------------------
             fail_stage = "RELEASE"
             rospy.loginfo(f"[STATE: RELEASE] Releasing object into {object_type} bin...")
+            self.scene_cube("on_release_command")
             self.gripper_pub.publish(Bool(data=False))
             time.sleep(0.15)
             place_success = True
@@ -595,6 +626,7 @@ class TaskStateMachine:
             cycle_time = time.time() - t_start
             rospy.logerr(f"[-] CYCLE INTERRUPTED at step [{fail_stage}]: {e}")
             # Ensure gripper release on failure
+            self.scene_cube("on_release_command")
             self.gripper_pub.publish(Bool(data=False))
 
         finally:
