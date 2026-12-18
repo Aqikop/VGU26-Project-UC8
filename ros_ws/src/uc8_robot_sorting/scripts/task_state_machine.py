@@ -22,6 +22,7 @@ from std_msgs.msg import String, Bool
 from std_srvs.srv import Trigger, TriggerResponse
 from planner_chain import plan_transit, PLANNER_CHAIN
 from hold import HoldGate
+from plan_result import unpack_plan
 from test_block import configure_test_block
 from scene_cube import SceneCube
 from scene_cube_adapter import SceneCubeAdapter
@@ -344,11 +345,10 @@ class TaskStateMachine:
 
         # Absolute safe fallback
         self.group.set_pose_target(target_pose)
-        res = self.group.plan()
-        if isinstance(res, tuple):
-            plan = res[1]
-        else:
-            plan = res
+        ok, plan = unpack_plan(self.group.plan())
+        if not ok:
+            rospy.logwarn("[Cartesian Line] Fallback plan failed, not executing.")
+            return False
         scaled_plan = self.scale_trajectory_speed(plan, self.speed_multiplier)
         return self.group.execute(scaled_plan, wait=True)
 
