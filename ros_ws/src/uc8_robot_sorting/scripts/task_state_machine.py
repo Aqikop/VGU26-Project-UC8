@@ -21,7 +21,8 @@ from geometry_msgs.msg import Pose, PoseStamped, Point, Quaternion
 from std_msgs.msg import String, Bool
 from std_srvs.srv import Trigger, TriggerResponse
 from planner_chain import plan_transit, PLANNER_CHAIN
-from hold import HoldGate
+from hold import HoldGate, hold_while, CUBE_HELD
+from plan_result import unpack_plan
 from test_block import configure_test_block
 from scene_cube import SceneCube
 from scene_cube_adapter import SceneCubeAdapter
@@ -277,10 +278,13 @@ class TaskStateMachine:
         return traj
 
     def handle_reset(self, _req):
+        if self.hold.reason.startswith(CUBE_HELD):
+            self.scene_cube("on_release_command")
+            self.gripper_pub.publish(Bool(data=False))
         ok = self.hold.reset()
         return TriggerResponse(success=ok, message="hold cleared" if ok else "not holding")
 
-    def chain_leg(self, goal_joints, label):
+    def chain_leg(self, goal_joints, label, hold_on_exec_fail=False):
         """Cartesian failed: plan with the planner chain. On failure hold until
         /uc8/reset_hold, then retry the same leg."""
         try:
@@ -288,9 +292,13 @@ class TaskStateMachine:
                 res = plan_transit(self.group, goal_joints)
                 self.cycle_chain.append((label, res.outcome, res.planner_used or "none"))
                 rospy.loginfo(f"[Chain {label}] outcome={res.outcome} planner_used={res.planner_used or '-'} attempts={res.attempts}")
+                outcome, tried = res.outcome, [a[0] for a in res.attempts]
                 if res.success:
-                    return self.group.execute(self.scale_trajectory_speed(res.plan, self.speed_multiplier), wait=True)
-                self.hold.enter(res.outcome, [a[0] for a in res.attempts])
+                    ok = self.group.execute(self.scale_trajectory_speed(res.plan, self.speed_multiplier), wait=True)
+                    if ok or not hold_on_exec_fail:
+                        return ok
+                    outcome, tried = "execute_failed", [str(res.planner_used)]
+                self.hold.enter(outcome, tried)
                 rospy.logerr(f"HOLD at {label}: {self.hold.reason}. Call /uc8/reset_hold to retry.")
                 while self.hold.holding and not rospy.is_shutdown():
                     rospy.sleep(0.2)
@@ -344,11 +352,10 @@ class TaskStateMachine:
 
         # Absolute safe fallback
         self.group.set_pose_target(target_pose)
-        res = self.group.plan()
-        if isinstance(res, tuple):
-            plan = res[1]
-        else:
-            plan = res
+        ok, plan = unpack_plan(self.group.plan())
+        if not ok:
+            rospy.logwarn("[Cartesian Line] Fallback plan failed, not executing.")
+            return False
         scaled_plan = self.scale_trajectory_speed(plan, self.speed_multiplier)
         return self.group.execute(scaled_plan, wait=True)
 
@@ -456,6 +463,20 @@ class TaskStateMachine:
         place_success = False
 
         try:
+            fail_stage = "HELD_AT_START"
+
+            def cube_attached():
+                with self.cube_lock:
+                    return self.cube is not None and self.cube.state.name == "ATTACHED"
+
+            def wait_for_reset():
+                rospy.logerr(f"HOLD at cycle start: {self.hold.reason}. Call /uc8/reset_hold to release the held cube.")
+                while self.hold.holding and not rospy.is_shutdown():
+                    rospy.sleep(0.2)
+                rospy.sleep(0.5)  # let Unity's gripper_status False arrive
+
+            if not hold_while(self.hold, CUBE_HELD, cube_attached, wait_for_reset, rospy.is_shutdown):
+                raise RuntimeError("shutdown while holding at cycle start")
             # Derive orientation using natural quaternion from Standby pose
             o_standby = self.get_natural_orientation(self.standby_joints[0])
 
@@ -540,7 +561,7 @@ class TaskStateMachine:
             speed_factor = 2.2 if object_type == "Blue" else self.speed_multiplier
             transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor)
             if not transit_ok:
-                transit_ok = self.chain_leg(self.bin_joints.get(object_type, self.bin_joints["Yellow"]), "MOVE_TO_BIN")
+                transit_ok = self.chain_leg(self.bin_joints.get(object_type, self.bin_joints["Yellow"]), "MOVE_TO_BIN", hold_on_exec_fail=True)
             if not transit_ok:
                 rospy.logwarn("[STATE: MOVE_TO_BIN] Blended trajectory failed, falling back to 4-leg step trajectory...")
                 curr_p = self.group.get_current_pose().pose

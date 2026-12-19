@@ -21,3 +21,16 @@ class HoldGate:
         was_holding = self.holding
         self._reason = ""
         return was_holding
+
+
+CUBE_HELD = "cube_already_held"
+
+
+def hold_while(hold, reason, is_active, wait, stop):
+    """While is_active(): enter hold, wait() for the reset, re-check. False if stop() fires first."""
+    while is_active():
+        if stop():
+            return False
+        hold.enter(reason, ["-"])
+        wait()
+    return True
