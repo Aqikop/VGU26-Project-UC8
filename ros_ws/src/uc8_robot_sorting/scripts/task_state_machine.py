@@ -13,6 +13,7 @@ import sys
 import csv
 import time
 import math
+import copy
 import threading
 import rospy
 import moveit_commander
@@ -28,6 +29,8 @@ from scene_cube import SceneCube
 from scene_cube_adapter import SceneCubeAdapter
 from belt_tracker import BeltTracker
 
+
+from reverse_traj import reverse_to
 
 class TaskStateMachine:
     def __init__(self):
@@ -304,7 +307,8 @@ class TaskStateMachine:
                 rospy.loginfo(f"[Chain {label}] outcome={res.outcome} planner_used={res.planner_used or '-'} attempts={res.attempts}")
                 outcome, tried = res.outcome, [a[0] for a in res.attempts]
                 if res.success:
-                    ok = self.group.execute(self.scale_trajectory_speed(res.plan, self.speed_multiplier), wait=True)
+                    self.last_plan = self.scale_trajectory_speed(res.plan, self.speed_multiplier)
+                    ok = self.group.execute(self.last_plan, wait=True)
                     if ok or not hold_on_exec_fail:
                         return ok
                     outcome, tried = "execute_failed", [str(res.planner_used)]
@@ -383,6 +387,7 @@ class TaskStateMachine:
             if fraction >= min_fraction and len(plan.joint_trajectory.points) > 0:
                 rospy.loginfo(f"[MoveIt Blended Path] Successfully planned continuous trajectory with {len(waypoints)} waypoints ({fraction*100:.1f}% fraction, {len(plan.joint_trajectory.points)} pts) in {t_plan_ms:.1f}ms (Speed: {factor:.1f}x)")
                 scaled_plan = self.scale_trajectory_speed(plan, factor)
+                self.last_plan = scaled_plan
                 return self.group.execute(scaled_plan, wait=True)
             else:
                 rospy.logwarn(f"[MoveIt Blended Path] Path fraction {fraction*100:.1f}% below minimum threshold {min_fraction*100:.1f}%!")
@@ -623,9 +628,11 @@ class TaskStateMachine:
             transit_waypoints.append(Pose(position=Point(x=bin_pos.x, y=bin_pos.y, z=self.bin_drop_z), orientation=o_bin))
 
             speed_factor = 2.2 if object_type == "Blue" else self.speed_multiplier
+            self.last_plan = None
             transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor)
             if not transit_ok:
                 transit_ok = self.chain_leg(self.bin_joints.get(object_type, self.bin_joints["Yellow"]), "MOVE_TO_BIN", hold_on_exec_fail=True)
+            out_plan = self.last_plan if transit_ok else None
             if not transit_ok:
                 rospy.logwarn("[STATE: MOVE_TO_BIN] Blended trajectory failed, falling back to 4-leg step trajectory...")
                 curr_p = self.group.get_current_pose().pose
@@ -689,7 +696,16 @@ class TaskStateMachine:
             # 3. Descent directly into Standby pose
             return_waypoints.append(Pose(position=Point(x=-0.60, y=0.00, z=0.42), orientation=o_standby))
 
-            return_ok = self.move_cartesian_trajectory(return_waypoints, min_fraction=0.85, speed_factor=speed_factor)
+            return_ok = False
+            if out_plan is not None:
+                back = copy.deepcopy(out_plan)
+                points = reverse_to(back.joint_trajectory.points, self.standby_joints)
+                if points:
+                    back.joint_trajectory.points = points
+                    return_ok = self.group.execute(back, wait=True)
+                rospy.loginfo(f"[STATE: READY] reversed outbound path ok={return_ok}")
+            if not return_ok:
+                return_ok = self.move_cartesian_trajectory(return_waypoints, min_fraction=0.85, speed_factor=speed_factor)
             if not return_ok:
                 return_ok = self.chain_leg(self.standby_joints, "READY")
             if not return_ok:
