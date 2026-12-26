@@ -6,13 +6,20 @@ def interpolate(start, goal, n=100):
     return [[a + (b - a) * i / n for a, b in zip(start, goal)] for i in range(n + 1)]
 
 
-def first_hit(states, check):
-    """(joints, response) of the first state that check() reports invalid, else None."""
+WORLD_OBJECT = 1  # moveit_msgs/ContactInformation
+
+
+def obstacle_hits(states, check):
+    """(joints, contact) where each obstacle is first touched, in path order."""
+    hits = {}
     for q in states:
         res = check(q)
-        if not res.valid:
-            return q, res
-    return None
+        if res.valid:
+            continue
+        for c in res.contacts:
+            name = c.contact_body_1 if c.body_type_1 == WORLD_OBJECT else c.contact_body_2
+            hits.setdefault(name, (q, c))
+    return list(hits.values())
 
 
 class PathViz:
@@ -37,10 +44,10 @@ class PathViz:
             clear = self._marker("clear", 0, Marker.CUBE, (0, 0, 0))
             clear.action = Marker.DELETEALL
             out = [clear, self._line("direct", states[::2], (1.0, 0.1, 0.1))]
-            hit = first_hit(states, self._check)
-            if hit:
-                out += self._collision(*hit)
-            else:
+            hits = obstacle_hits(states, self._check)
+            for i, (joints, contact) in enumerate(hits):
+                out += self._collision(joints, contact, i)
+            if not hits:
                 rospy.loginfo("[PathViz] direct path is collision free")
             self._publish(out)
         except Exception as e:  # drawing must never stop a cycle that is holding a cube
@@ -89,13 +96,10 @@ class PathViz:
             m.points.append(res.pose_stamped[0].pose.position)
         return m
 
-    def _collision(self, joints, res):
+    def _collision(self, joints, c, index):
         import rospy
         from moveit_msgs.msg import ContactInformation, DisplayRobotState, ObjectColor
         from visualization_msgs.msg import Marker
-        if not res.contacts:
-            return []
-        c = res.contacts[0]
         bodies = [(c.contact_body_1, c.body_type_1), (c.contact_body_2, c.body_type_2)]
         links = [n for n, t in bodies if t == ContactInformation.ROBOT_LINK]
         other = next((n for n, t in bodies if t == ContactInformation.WORLD_OBJECT), bodies[1][0])
@@ -106,11 +110,12 @@ class PathViz:
             color = ObjectColor(id=link)
             color.color.r, color.color.a = 1.0, 0.8
             red.append(color)
-        self.ghost.publish(DisplayRobotState(state=self._state(joints), highlight_links=red))
-        dot = self._marker("hit", 0, Marker.SPHERE, (1.0, 0.1, 0.1))
+        if index == 0:  # one ghost arm, at the first collision
+            self.ghost.publish(DisplayRobotState(state=self._state(joints), highlight_links=red))
+        dot = self._marker("hit", 2 * index, Marker.SPHERE, (1.0, 0.1, 0.1))
         dot.scale.x = dot.scale.y = dot.scale.z = 0.06
         dot.pose.position = c.position
-        text = self._marker("hit", 1, Marker.TEXT_VIEW_FACING, (1.0, 1.0, 1.0))
+        text = self._marker("hit", 2 * index + 1, Marker.TEXT_VIEW_FACING, (1.0, 1.0, 1.0))
         text.scale.z = 0.07
         text.pose.position.x, text.pose.position.y = c.position.x, c.position.y
         text.pose.position.z = c.position.z + 0.15
