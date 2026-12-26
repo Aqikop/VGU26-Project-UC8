@@ -33,6 +33,7 @@ from belt_tracker import BeltTracker
 from reverse_traj import reverse_to, starts_at
 
 from scene_layout import scene_boxes
+from path_viz import PathViz
 
 class TaskStateMachine:
     def __init__(self):
@@ -85,6 +86,7 @@ class TaskStateMachine:
 
         self.hold = HoldGate()
         rospy.Service("/uc8/reset_hold", Trigger, self.handle_reset)
+        self.viz = PathViz(self.group)
 
         # Altitude configuration parameters
         self.pregrasp_offset_z = 0.16 # 16cm above object center (hovering 10cm above cube top)
@@ -274,6 +276,8 @@ class TaskStateMachine:
                 outcome, tried = res.outcome, [a[0] for a in res.attempts]
                 if res.success:
                     self.last_plan = self.scale_trajectory_speed(res.plan, self.speed_multiplier)
+                    if label == "MOVE_TO_BIN":
+                        self.viz.planned(self.last_plan)
                     ok = self.group.execute(self.last_plan, wait=True)
                     if ok or not hold_on_exec_fail:
                         return ok
@@ -339,7 +343,7 @@ class TaskStateMachine:
         scaled_plan = self.scale_trajectory_speed(plan, self.speed_multiplier)
         return self.group.execute(scaled_plan, wait=True)
 
-    def move_cartesian_trajectory(self, waypoints, min_fraction=0.85, speed_factor=None):
+    def move_cartesian_trajectory(self, waypoints, min_fraction=0.85, speed_factor=None, on_plan=None):
         """
         Executes a continuous multi-waypoint Cartesian trajectory with corner blending and speed scaling.
         Eliminates intermediate stop-and-go jerks, reducing cycle times by 40-55%.
@@ -355,6 +359,8 @@ class TaskStateMachine:
                 rospy.loginfo(f"[MoveIt Blended Path] Successfully planned continuous trajectory with {len(waypoints)} waypoints ({fraction*100:.1f}% fraction, {len(plan.joint_trajectory.points)} pts) in {t_plan_ms:.1f}ms (Speed: {factor:.1f}x)")
                 scaled_plan = self.scale_trajectory_speed(plan, factor)
                 self.last_plan = scaled_plan
+                if on_plan:
+                    on_plan(scaled_plan)
                 return self.group.execute(scaled_plan, wait=True)
             else:
                 rospy.logwarn(f"[MoveIt Blended Path] Path fraction {fraction*100:.1f}% below minimum threshold {min_fraction*100:.1f}%!")
@@ -596,15 +602,17 @@ class TaskStateMachine:
 
             speed_factor = 2.2 if object_type == "Blue" else self.speed_multiplier
             self.last_plan = None
+            self.viz.direct(self.bin_joints.get(object_type, self.bin_joints["Yellow"]))
             saved = self.bin_paths.get(object_type)
             if saved and starts_at(saved.joint_trajectory.points, self.group.get_current_joint_values()):
                 self.last_plan = saved
+                self.viz.planned(saved)
                 transit_ok = self.group.execute(saved, wait=True)
                 rospy.loginfo(f"[PathCache] replayed {object_type} ok={transit_ok}")
             else:
                 if saved:
                     rospy.logwarn(f"[PathCache] {object_type} start state differs, replanning")
-                transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor)
+                transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor, on_plan=self.viz.planned)
                 # only full paths: a partial one would stop short of the bin every cycle
                 if transit_ok and self.last_fraction >= 0.999:
                     self.bin_paths[object_type] = self.last_plan
