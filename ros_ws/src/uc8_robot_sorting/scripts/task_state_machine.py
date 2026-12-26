@@ -30,7 +30,7 @@ from scene_cube_adapter import SceneCubeAdapter
 from belt_tracker import BeltTracker
 
 
-from reverse_traj import reverse_to
+from reverse_traj import reverse_to, starts_at
 
 from scene_layout import scene_boxes
 
@@ -139,6 +139,8 @@ class TaskStateMachine:
         self.trial_counter = 0
         self.csv_path = os.path.expanduser("~/uc8_logs/trials_m2.csv")
         self.cycle_chain = []  # (label, outcome, planner_used) per chain call this cycle
+        # shortcut: replayed without a collision check, static scene only; check before replay for M3
+        self.bin_paths = {}  # colour -> outbound path, kept until the node restarts
         os.makedirs(os.path.dirname(self.csv_path), exist_ok=True)
         self.init_csv()
 
@@ -348,6 +350,7 @@ class TaskStateMachine:
             plan, fraction = self.group.compute_cartesian_path(waypoints, 0.01, True)
             t_plan_ms = (time.time() - t_plan_start) * 1000.0
 
+            self.last_fraction = fraction
             if fraction >= min_fraction and len(plan.joint_trajectory.points) > 0:
                 rospy.loginfo(f"[MoveIt Blended Path] Successfully planned continuous trajectory with {len(waypoints)} waypoints ({fraction*100:.1f}% fraction, {len(plan.joint_trajectory.points)} pts) in {t_plan_ms:.1f}ms (Speed: {factor:.1f}x)")
                 scaled_plan = self.scale_trajectory_speed(plan, factor)
@@ -593,7 +596,19 @@ class TaskStateMachine:
 
             speed_factor = 2.2 if object_type == "Blue" else self.speed_multiplier
             self.last_plan = None
-            transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor)
+            saved = self.bin_paths.get(object_type)
+            if saved and starts_at(saved.joint_trajectory.points, self.group.get_current_joint_values()):
+                self.last_plan = saved
+                transit_ok = self.group.execute(saved, wait=True)
+                rospy.loginfo(f"[PathCache] replayed {object_type} ok={transit_ok}")
+            else:
+                if saved:
+                    rospy.logwarn(f"[PathCache] {object_type} start state differs, replanning")
+                transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor)
+                # only full paths: a partial one would stop short of the bin every cycle
+                if transit_ok and self.last_fraction >= 0.999:
+                    self.bin_paths[object_type] = self.last_plan
+                    rospy.loginfo(f"[PathCache] saved {object_type}")
             if not transit_ok:
                 transit_ok = self.chain_leg(self.bin_joints.get(object_type, self.bin_joints["Yellow"]), "MOVE_TO_BIN", hold_on_exec_fail=True)
             out_plan = self.last_plan if transit_ok else None

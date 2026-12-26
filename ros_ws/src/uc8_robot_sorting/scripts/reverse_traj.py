@@ -2,6 +2,11 @@
 import copy
 
 
+def starts_at(points, joints, tol=0.01):
+    """True if the path begins at these joints (0.01 rad is MoveIt's default start tolerance)."""
+    return all(abs(a - b) <= tol for a, b in zip(points[0].positions, joints))
+
+
 def reverse_to(points, target, max_gap=0.3):
     """Reverse trajectory points and end exactly on the target joints, or None if never near them."""
     end = points[-1].time_from_start
