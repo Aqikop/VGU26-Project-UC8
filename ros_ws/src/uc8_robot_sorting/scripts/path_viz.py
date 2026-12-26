@@ -22,6 +22,17 @@ def obstacle_hits(states, check):
     return list(hits.values())
 
 
+def unity_picture(markers):
+    """What Unity draws for a batch of RViz markers: {topic: points}."""
+    parts = {m.ns: m.points for m in markers if m.ns in ("direct", "planned")}
+    if "direct" not in parts:
+        return parts
+    hits = [m for m in markers if m.ns == "hit"]
+    parts.setdefault("planned", [])  # new transit: drop the old green line
+    parts["hits"] = [m.pose.position for m in hits if not m.text]
+    return parts
+
+
 class PathViz:
     def __init__(self, group):
         import rospy
@@ -32,6 +43,9 @@ class PathViz:
         self.frame = group.get_planning_frame()
         self.markers = rospy.Publisher("/uc8/path_markers", MarkerArray, queue_size=5, latch=True)
         self.ghost = rospy.Publisher("/uc8/collision_state", DisplayRobotState, queue_size=1, latch=True)
+        from geometry_msgs.msg import PoseArray
+        self.unity = {n: rospy.Publisher("/uc8/path/" + n, PoseArray, queue_size=5, latch=True)
+                      for n in ("direct", "planned", "hits")}
         self.fk = rospy.ServiceProxy("/compute_fk", GetPositionFK)
         self.validity = rospy.ServiceProxy("/check_state_validity", GetStateValidity)
 
@@ -76,6 +90,11 @@ class PathViz:
     def _publish(self, markers):
         from visualization_msgs.msg import MarkerArray
         self.markers.publish(MarkerArray(markers=markers))
+        from geometry_msgs.msg import Pose, PoseArray, Quaternion
+        for name, points in unity_picture(markers).items():
+            msg = PoseArray(poses=[Pose(position=p, orientation=Quaternion(w=1.0)) for p in points])
+            msg.header.frame_id = self.frame
+            self.unity[name].publish(msg)
 
     def _marker(self, ns, ident, kind, rgb):
         from visualization_msgs.msg import Marker
