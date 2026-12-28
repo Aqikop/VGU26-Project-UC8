@@ -93,6 +93,7 @@ cleanup() {
     kill -9 $PID_ENDPOINT $PID_MOVEIT 2>/dev/null
     kill -9 $(lsof -t -i:10000) 2>/dev/null
     pkill -9 -f "task_state_machine.py" 2>/dev/null
+    pkill -9 -f "scene_sync.py" 2>/dev/null
     pkill -9 -f "ur10e_moveit_config" 2>/dev/null
     pkill -9 -f "ros_tcp_endpoint" 2>/dev/null
     echo -e "${GREEN}[✔] Đã dừng toàn bộ hệ thống an toàn.${NC}"
@@ -138,4 +139,5 @@ echo -e " * Để dừng toàn bộ hệ thống bất cứ lúc nào, nhấn ${
 echo -e "${CYAN}--------------------------------------------------------------------------${NC}"
 echo ""
 
+python3 "$ROS_WS/src/uc8_robot_sorting/scripts/scene_sync.py" > "$LOGS_DIR/scene_sync.log" 2>&1 &
 python3 "$ROS_WS/src/uc8_robot_sorting/scripts/task_state_machine.py" "$@"
