@@ -2,6 +2,7 @@
 import rospy
 from moveit_commander import PlanningSceneInterface
 
+from gripper_box import GRIPPER_BOX_ID, ensure_allowed
 from scene_cube import ADD_OR_MOVE, ATTACH, DETACH, REMOVE, WARN
 
 CUBE_ID = "scene_cube"   # reserved: the M3 scene sync must never add, move or remove it
@@ -18,6 +19,7 @@ class SceneCubeAdapter:
         for kind, payload in actions:
             if kind == ADD_OR_MOVE:            # payload: PoseStamped; same ID replaces the box
                 self.scene.add_box(CUBE_ID, payload, CUBE_SIZE)
+                ensure_allowed(GRIPPER_BOX_ID, CUBE_ID)  # the fingers straddle the cube
             elif kind == ATTACH:
                 self.scene.attach_box(self.ee_link, CUBE_ID, touch_links=self.touch_links)
             elif kind == DETACH:

@@ -34,6 +34,7 @@ from reverse_traj import reverse_to, starts_at
 
 from scene_layout import scene_boxes
 from path_viz import PathViz
+from gripper_box import attach_gripper_box
 
 class TaskStateMachine:
     def __init__(self):
@@ -184,6 +185,7 @@ class TaskStateMachine:
 
         # 3. Load 3D physical obstacles into MoveIt Planning Scene
         self.setup_workcell_obstacles()
+        attach_gripper_box(self.cube_adapter.scene)
 
         # 4. Test block goes in LAST, after the scene cleanup and obstacle setup
         mode = rospy.get_param("~test_block_mode", "off")
