@@ -35,6 +35,16 @@ from reverse_traj import reverse_to, starts_at
 from scene_layout import scene_boxes
 from path_viz import PathViz
 from gripper_box import attach_gripper_box
+from moveit_msgs.msg import CollisionObject
+from retreat import retreat
+from watchdog import Watchdog
+
+WATCH_MARGIN_S = 1.0
+RETREAT_Z = 0.41  # straight up to about standby height
+
+
+class Threat(Exception):
+    """An item will be under the gripper: skip this cube. args[0] is the item id."""
 
 class TaskStateMachine:
     def __init__(self):
@@ -157,9 +167,11 @@ class TaskStateMachine:
         self.running_belt = rospy.get_param("~running_belt", False)
         self.tracker = BeltTracker(plane_y=0.0)
         self.pose_stamp = self.pose_rx = 0.0
+        self.watchdog = Watchdog()
         if self.running_belt:
             rospy.Subscriber("/uc8/target_pose_stamped", PoseStamped, self.stamped_pose_callback, queue_size=5)
             rospy.Subscriber("/uc8/target_type", String, self.type_callback, queue_size=5)
+            rospy.Subscriber("/uc8/items", CollisionObject, self.item_callback, queue_size=50)
         else:
             rospy.Subscriber("/detected_object_pose", Pose, self.pose_callback, queue_size=5)
             rospy.Subscriber("/detected_object_type", String, self.type_callback, queue_size=5)
@@ -421,6 +433,41 @@ class TaskStateMachine:
         ps.pose = p
         self.scene_cube("on_pose", ps)
 
+    def item_callback(self, msg):
+        if msg.operation == CollisionObject.REMOVE:
+            self.watchdog.remove(msg.id)
+        else:
+            self.watchdog.update(msg.id, msg.primitive_poses[0].position.y, msg.primitives[0].dimensions[1],
+                                 msg.header.stamp.to_sec(), time.time())
+
+    def watched_execute(self, plan, dur):
+        """Execute, and stop the arm if an item will reach the gripper first."""
+        done, hit = threading.Event(), []
+        t_end = time.time() + dur
+
+        def watch():
+            while not done.is_set():
+                if not hit:
+                    now = time.time()
+                    item = self.watchdog.threat(now, 0.0, max(t_end - now, 0.0) + WATCH_MARGIN_S)
+                    if item:
+                        hit.append(item)
+                        rospy.logwarn(f"[WATCHDOG] {item} threatens the descent, stopping t={now:.3f}")
+                if hit:
+                    self.group.stop()  # repeated: a stop sent before execution starts is lost
+                done.wait(0.05)
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            ok = self.group.execute(plan, wait=True)
+        finally:
+            done.set()
+            watcher.join()
+        if hit:
+            raise Threat(hit[0])
+        return ok
+
     def local_eta(self):
         """Local wall-clock time at which the cube reaches the plane, or None without a speed estimate."""
         with self.lock:
@@ -431,6 +478,11 @@ class TaskStateMachine:
         """Running belt: plan the descent, then start it so it ends as the cube reaches the plane."""
         plan, fraction = self.group.compute_cartesian_path(waypoints, 0.01, True)
         if fraction < 0.85 or not plan.joint_trajectory.points:
+            # an item already in the way also makes the plan fail: that is a skip, not an error
+            now, arrive = time.time(), self.local_eta()
+            item = self.watchdog.threat(now, 0.0, max((arrive or now) - now, 0.0) + WATCH_MARGIN_S)
+            if item:
+                raise Threat(item)
             return False
         plan = self.scale_trajectory_speed(plan, self.speed_multiplier)
         dur = plan.joint_trajectory.points[-1].time_from_start.to_sec()
@@ -443,6 +495,11 @@ class TaskStateMachine:
                 time.sleep(0.02)
                 continue
             wait = arrive - time.time() - dur - lead_s  # lead_s: measured arm-to-Unity delay, tune from GRASP_OFFSET dx
+            start = max(wait, 0.0)
+            item = self.watchdog.threat(time.time(), start, start + dur + WATCH_MARGIN_S)
+            if item:
+                rospy.logwarn(f"[WATCHDOG] {item} threatens the descent, not starting")
+                raise Threat(item)
             if wait < -late_s:
                 raise RuntimeError(f"target missed, arm late by {-wait:.2f} s")
             if wait <= 0:
@@ -451,7 +508,7 @@ class TaskStateMachine:
                 rospy.loginfo(f"[TRACK] v={v:.3f} m/s descent={dur:.2f} s start_error={-wait:.2f} s")
                 break
             time.sleep(min(wait, 0.05))
-        return self.group.execute(plan, wait=True)
+        return self.watched_execute(plan, dur)
 
     def status_callback(self, msg):
         self.scene_cube("on_status", msg.data)
@@ -558,6 +615,10 @@ class TaskStateMachine:
             self.gripper_pub.publish(Bool(data=True))
             time.sleep(0.15)
             grasp_success = True
+
+            item = self.watchdog.threat(time.time(), 0.0, WATCH_MARGIN_S)
+            if item:
+                rospy.logwarn(f"[WATCHDOG] {item} threatens while carrying (log only this week)")
 
             # -------------------------------------------------------------
             # RAPID CONVEYOR ESCAPE LIFT
@@ -711,6 +772,23 @@ class TaskStateMachine:
             fail_stage = None
             cycle_time = time.time() - t_start
             rospy.loginfo(f"[+] CYCLE COMPLETED SUCCESSFULLY! Cycle time: {cycle_time:.2f} s")
+
+        except Threat as threat:
+            item, fail_stage = threat.args[0], "SKIPPED"
+            rospy.sleep(0.1)  # let /joint_states catch up with the stop
+            self.group.set_start_state_to_current_state()
+            arrive = self.local_eta()  # of the skipped cube, so it is not picked again
+            z_stop = self.group.get_current_pose().pose.position.z
+            if not retreat(self.group, RETREAT_Z):
+                fail_stage = "RETREAT_FAILED"
+                rospy.logerr("[WATCHDOG] retreat failed")
+            z_now = self.group.get_current_pose().pose.position.z
+            rospy.logwarn(f"[WATCHDOG] stopped at z={z_stop:.3f}, retreated to z={z_now:.3f}, waiting for {item}")
+            while not rospy.is_shutdown() and (self.watchdog.ahead(item, time.time())
+                                              or (arrive and time.time() < arrive)):
+                rospy.sleep(0.1)
+            cycle_time = time.time() - t_start
+            rospy.logwarn(f"[WATCHDOG] cube skipped ({item}), ready for the next one")
 
         except Exception as e:
             cycle_time = time.time() - t_start

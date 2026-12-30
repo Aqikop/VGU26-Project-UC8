@@ -5,7 +5,7 @@
 """
 import rospy
 from geometry_msgs.msg import Pose
-from moveit_msgs.msg import CollisionObject
+from moveit_msgs.msg import CollisionObject, ExecuteTrajectoryActionGoal
 from shape_msgs.msg import SolidPrimitive
 
 # size across the belt (x), along the belt (y), height (z), metres
@@ -40,13 +40,18 @@ def main():
     pub = rospy.Publisher("/uc8/items", CollisionObject, queue_size=10)
     rospy.sleep(1.0)  # let subscribers connect
 
+    start_y = float(rospy.get_param("~start_y", START_Y))
+    if rospy.get_param("~on_motion", False):  # appear the moment the arm starts its next motion
+        rospy.loginfo("waiting for the arm to move...")
+        rospy.wait_for_message("/execute_trajectory/goal", ExecuteTrajectoryActionGoal)
+        rospy.sleep(float(rospy.get_param("~delay", 0.0)))
     rate = rospy.Rate(10)
     start = rospy.Time.now()
-    y = START_Y
+    y = start_y
     while not rospy.is_shutdown() and y >= END_Y:
         pub.publish(item_msg(item_id, size, y, CollisionObject.ADD))
         rate.sleep()
-        y = START_Y - speed * (rospy.Time.now() - start).to_sec()
+        y = start_y - speed * (rospy.Time.now() - start).to_sec()
     pub.publish(item_msg(item_id, size, y, CollisionObject.REMOVE))
     rospy.loginfo("%s left the window", item_id)
     rospy.sleep(0.5)  # let the REMOVE go out before exit
