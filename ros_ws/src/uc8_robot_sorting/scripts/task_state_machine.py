@@ -39,7 +39,7 @@ from moveit_msgs.msg import CollisionObject
 from retreat import retreat
 from watchdog import Watchdog
 
-WATCH_MARGIN_S = 1.0
+WATCH_MARGIN_S = 2.0  # covers grasp and escape lift after the descent
 RETREAT_Z = 0.41  # straight up to about standby height
 
 
@@ -779,11 +779,12 @@ class TaskStateMachine:
             self.group.set_start_state_to_current_state()
             arrive = self.local_eta()  # of the skipped cube, so it is not picked again
             z_stop = self.group.get_current_pose().pose.position.z
+            t_retreat = time.time()
             if not retreat(self.group, RETREAT_Z):
                 fail_stage = "RETREAT_FAILED"
                 rospy.logerr("[WATCHDOG] retreat failed")
             z_now = self.group.get_current_pose().pose.position.z
-            rospy.logwarn(f"[WATCHDOG] stopped at z={z_stop:.3f}, retreated to z={z_now:.3f}, waiting for {item}")
+            rospy.logwarn(f"[WATCHDOG] stopped at z={z_stop:.3f}, retreated to z={z_now:.3f}, in {time.time() - t_retreat:.2f} s, waiting for {item}")
             while not rospy.is_shutdown() and (self.watchdog.ahead(item, time.time())
                                               or (arrive and time.time() < arrive)):
                 rospy.sleep(0.1)

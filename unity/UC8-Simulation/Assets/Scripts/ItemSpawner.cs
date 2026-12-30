@@ -26,6 +26,7 @@ public class ItemSpawner : MonoBehaviour
     private static readonly Vector2[] Variants = { new Vector2(0.04f, 0.04f), new Vector2(0.05f, 0.08f), new Vector2(0.12f, 0.05f) };
 
     private readonly List<(string id, GameObject box)> items = new List<(string, GameObject)>();
+    public IReadOnlyList<(string id, GameObject box)> Items => items;
     private ROSConnection ros;
     private ConveyorController conveyor;
     private int count;

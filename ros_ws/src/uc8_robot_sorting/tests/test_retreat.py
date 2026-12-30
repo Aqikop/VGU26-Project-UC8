@@ -7,6 +7,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 from retreat import retreat  # noqa: E402
 
 
+class Sec(float):
+    from_sec = classmethod(lambda cls, s: cls(s))
+    def to_sec(self):
+        return float(self)
+
+
 class Group:
     def __init__(self, z, fraction=1.0):
         self.pose = NS(position=NS(x=-0.6, y=0.1, z=z), orientation="down")
@@ -17,7 +23,8 @@ class Group:
 
     def compute_cartesian_path(self, waypoints, step, avoid_collisions):
         self.waypoints = waypoints
-        return "plan", self.fraction
+        self.point = NS(time_from_start=Sec(2.4), velocities=[1.0], accelerations=[1.0])
+        return NS(joint_trajectory=NS(points=[self.point])), self.fraction
 
     def execute(self, plan, wait):
         self.executed = True
@@ -31,6 +38,8 @@ class TestRetreat(unittest.TestCase):
         p = g.waypoints[0]
         self.assertEqual((p.position.x, p.position.y, p.position.z, p.orientation), (-0.6, 0.1, 0.34, "down"))
         self.assertTrue(g.executed)
+        self.assertAlmostEqual(g.point.time_from_start, 1.0)
+        self.assertAlmostEqual(g.point.velocities[0], 2.4)
 
     def test_partial_path_is_not_executed(self):
         g = Group(0.245, fraction=0.5)
