@@ -30,7 +30,8 @@ from scene_cube_adapter import SceneCubeAdapter
 from belt_tracker import BeltTracker
 
 
-from reverse_traj import reverse_to, starts_at
+from reverse_traj import reverse_to, starts_at, path_clear
+from trial_log import ContactLog, COLUMNS
 
 from scene_layout import scene_boxes
 from path_viz import PathViz
@@ -150,9 +151,8 @@ class TaskStateMachine:
 
         # Experiment logging
         self.trial_counter = 0
-        self.csv_path = os.path.expanduser("~/uc8_logs/trials_m2.csv")
+        self.csv_path = os.path.expanduser("~/uc8_logs/trials_m3.csv")
         self.cycle_chain = []  # (label, outcome, planner_used) per chain call this cycle
-        # shortcut: replayed without a collision check, static scene only; check before replay for M3
         self.bin_paths = {}  # colour -> outbound path, kept until the node restarts
         os.makedirs(os.path.dirname(self.csv_path), exist_ok=True)
         self.init_csv()
@@ -160,6 +160,9 @@ class TaskStateMachine:
         # Scene cube: stays None until the scene cleanup below has run
         self.cube = None
         self.cube_lock = threading.Lock()
+
+        self.contacts = ContactLog()
+        rospy.Subscriber("/uc8/contact", String, lambda m: self.contacts.add(m.data), queue_size=50)
 
         # Publishers & Subscribers
         self.gripper_pub = rospy.Publisher("/ur10e/gripper_command", Bool, queue_size=1)
@@ -305,6 +308,18 @@ class TaskStateMachine:
             self.group.allow_replanning(True)
             self.group.set_planner_id(PLANNER_CHAIN[0])
 
+    def replay_clear(self, points, label):
+        """Check a stored path against the scene as it is now."""
+        # shortcut: items are checked where they are now, not where they will be; Step 8 of the new plan covers motion
+        try:
+            clear = path_clear([p.positions for p in points], lambda q: self.viz._check(q).valid)
+        except Exception as e:  # cannot check, so do not replay
+            rospy.logwarn(f"[PathCache] {label} check failed: {e}")
+            return False
+        if not clear:
+            rospy.logwarn(f"[PathCache] {label} saved path is blocked, replanning")
+        return clear
+
     def move_to_joints(self, target_joints):
         """Plan and execute joint trajectory with collision avoidance and speed scaling"""
         try:
@@ -398,16 +413,16 @@ class TaskStateMachine:
             with open(self.csv_path, mode="w", newline="") as f:
                 writer = csv.writer(f)
                 writer.writerow(["trial_id", "timestamp", "object_type", "grasp_success", "place_success", "cycle_time_s", "failure_stage",
-                                 "planner_used", "fallback_used", "plan_outcome"])
+                                 "planner_used", "fallback_used", "plan_outcome", "watchdog_item"] + COLUMNS)
 
-    def record_trial(self, trial_id, obj_type, grasp_ok, place_ok, cycle_time, fail_stage):
+    def record_trial(self, trial_id, obj_type, grasp_ok, place_ok, cycle_time, fail_stage, watchdog_item):
         with open(self.csv_path, mode="a", newline="") as f:
             writer = csv.writer(f)
             chain = list(self.cycle_chain)
             bad = [c[1] for c in chain if c[1] != "success"]
             planners = ";".join(c[2] for c in chain) if chain else "cartesian"
             writer.writerow([trial_id, time.strftime("%Y-%m-%d %H:%M:%S"), obj_type, grasp_ok, place_ok,
-                             f"{cycle_time:.2f}", fail_stage, planners, bool(chain), bad[0] if bad else "success"])
+                             f"{cycle_time:.2f}", fail_stage, planners, bool(chain), bad[0] if bad else "success", watchdog_item] + self.contacts.take())
         rospy.loginfo(f"[QA Log] Recorded Trial #{trial_id} to {self.csv_path}")
         self.cycle_chain = []
 
@@ -555,6 +570,7 @@ class TaskStateMachine:
         rospy.loginfo(f"=======================================================")
 
         fail_stage = "None"
+        watchdog_item = ""
         grasp_success = False
         place_success = False
 
@@ -667,15 +683,18 @@ class TaskStateMachine:
             self.last_plan = None
             self.viz.direct(self.bin_joints.get(object_type, self.bin_joints["Yellow"]))
             saved = self.bin_paths.get(object_type)
-            if saved and starts_at(saved.joint_trajectory.points, self.group.get_current_joint_values()):
+            usable = bool(saved) and starts_at(saved.joint_trajectory.points, self.group.get_current_joint_values())
+            if saved and not usable:
+                rospy.logwarn(f"[PathCache] {object_type} start state differs, replanning")
+            blocked = usable and not self.replay_clear(saved.joint_trajectory.points, object_type)
+            if usable and not blocked:
                 self.last_plan = saved
                 self.viz.planned(saved)
                 transit_ok = self.group.execute(saved, wait=True)
                 rospy.loginfo(f"[PathCache] replayed {object_type} ok={transit_ok}")
             else:
-                if saved:
-                    rospy.logwarn(f"[PathCache] {object_type} start state differs, replanning")
-                transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.85, speed_factor=speed_factor, on_plan=self.viz.planned)
+                # blocked: a partial path would release the cube short of the bin
+                transit_ok = self.move_cartesian_trajectory(transit_waypoints, min_fraction=0.999 if blocked else 0.85, speed_factor=speed_factor, on_plan=self.viz.planned)
                 # only full paths: a partial one would stop short of the bin every cycle
                 if transit_ok and self.last_fraction >= 0.999:
                     self.bin_paths[object_type] = self.last_plan
@@ -746,16 +765,17 @@ class TaskStateMachine:
             # 3. Descent directly into Standby pose
             return_waypoints.append(Pose(position=Point(x=-0.60, y=0.00, z=0.42), orientation=o_standby))
 
-            return_ok = False
+            return_ok = back_blocked = False
             if out_plan is not None:
                 back = copy.deepcopy(out_plan)
                 points = reverse_to(back.joint_trajectory.points, self.standby_joints)
-                if points:
+                back_blocked = bool(points) and not self.replay_clear(points, "return")
+                if points and not back_blocked:
                     back.joint_trajectory.points = points
                     return_ok = self.group.execute(back, wait=True)
                 rospy.loginfo(f"[STATE: READY] reversed outbound path ok={return_ok}")
             if not return_ok:
-                return_ok = self.move_cartesian_trajectory(return_waypoints, min_fraction=0.85, speed_factor=speed_factor)
+                return_ok = self.move_cartesian_trajectory(return_waypoints, min_fraction=0.999 if back_blocked else 0.85, speed_factor=speed_factor)
             if not return_ok:
                 return_ok = self.chain_leg(self.standby_joints, "READY")
             if not return_ok:
@@ -775,6 +795,7 @@ class TaskStateMachine:
 
         except Threat as threat:
             item, fail_stage = threat.args[0], "SKIPPED"
+            watchdog_item = item
             rospy.sleep(0.1)  # let /joint_states catch up with the stop
             self.group.set_start_state_to_current_state()
             arrive = self.local_eta()  # of the skipped cube, so it is not picked again
@@ -800,7 +821,7 @@ class TaskStateMachine:
 
         finally:
             self.group.clear_pose_targets()
-            self.record_trial(current_trial, object_type, grasp_success, place_success, cycle_time, fail_stage)
+            self.record_trial(current_trial, object_type, grasp_success, place_success, cycle_time, fail_stage, watchdog_item)
             with self.lock:
                 self.is_busy = False
                 self.latest_pose = None

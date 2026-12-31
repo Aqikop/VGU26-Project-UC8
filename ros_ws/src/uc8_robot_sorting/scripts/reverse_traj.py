@@ -1,10 +1,22 @@
 """Return path = the outbound path played backwards. No ROS imports."""
 import copy
+import math
+
+from path_viz import interpolate
 
 
 def starts_at(points, joints, tol=0.01):
     """True if the path begins at these joints (0.01 rad is MoveIt's default start tolerance)."""
     return all(abs(a - b) <= tol for a, b in zip(points[0].positions, joints))
+
+
+def path_clear(waypoints, valid, step=0.05):
+    """True if valid(joints) holds at the waypoints and every `step` rad between them."""
+    for a, b in zip(waypoints, waypoints[1:]):
+        n = max(1, math.ceil(max(abs(y - x) for x, y in zip(a, b)) / step))
+        if not all(valid(q) for q in interpolate(a, b, n)):
+            return False
+    return True
 
 
 def reverse_to(points, target, max_gap=0.3):
