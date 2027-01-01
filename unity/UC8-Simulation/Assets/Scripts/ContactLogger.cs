@@ -44,19 +44,20 @@ public class ContactLogger : MonoBehaviour
         viewer = FindObjectOfType<ObstacleViewer>();
         if (arm == null || spawner == null || viewer == null) return false;
 
-        Transform found = null, wrist1 = null;
+        Transform found = null, upperArm = null;
         foreach (Transform t in arm.transform.root.GetComponentsInChildren<Transform>())
         {
             if (t.name == "LeftFingerCarriage") left = t;
             if (t.name == "RightFingerCarriage") right = t;
-            if (t.name == "wrist_1_link") wrist1 = t;
+            if (t.name == "upper_arm_link") upperArm = t;
         }
         if (left != null && right != null) found = left.parent.parent; // carriage -> VisualClaw -> tool0
-        if (found == null || wrist1 == null) return false;
+        if (found == null || upperArm == null) return false;
 
         tool = found;
-        wrist = wrist1.GetComponentsInChildren<Collider>();
-        Debug.Log($"[ContactLogger] tool={tool.name}, wrist colliders={wrist.Length}");
+        wrist = upperArm.GetComponentsInChildren<Collider>();
+        foreach (Collider c in wrist)
+            Debug.Log($"[ContactLogger] arm collider on {LinkName(c.transform)}");
         return true;
     }
 
@@ -80,7 +81,7 @@ public class ContactLogger : MonoBehaviour
             foreach (Collider c in wrist)
             {
                 if (c == null || !c.enabled || c.GetComponentInParent<SortableObject>() != null) continue;
-                Check(item.id, box, c.bounds, LinkName(c.transform));
+                CheckShape(item.id, box, c, LinkName(c.transform));
             }
             // a carried cube hits items too
             foreach (SortableObject cube in tool.GetComponentsInChildren<SortableObject>())
@@ -108,9 +109,25 @@ public class ContactLogger : MonoBehaviour
         if (!worst.TryGetValue(id, out var best) || gap < best.gap) worst[id] = (gap, name);
     }
 
+    // Real link shape, not its world box: a tilted forearm's box is mostly empty air.
+    // Bouncing the closest point between two convex shapes converges on the gap.
+    private void CheckShape(string id, Bounds item, Collider link, string name)
+    {
+        if (link is MeshCollider mesh && !mesh.convex) { Check(id, item, link.bounds, name); return; }
+        Vector3 onItem = item.center, onLink = onItem;
+        for (int i = 0; i < 8; i++)
+        {
+            onLink = link.ClosestPoint(onItem);
+            onItem = item.ClosestPoint(onLink);
+        }
+        float gap = Vector3.Distance(onLink, onItem);
+        if (gap < 0.001f) gap = 0f;
+        if (!worst.TryGetValue(id, out var best) || gap < best.gap) worst[id] = (gap, name);
+    }
+
     private static string LinkName(Transform t)
     {
-        while (t != null && !t.name.StartsWith("wrist_")) t = t.parent;
+        while (t != null && !t.name.EndsWith("_link")) t = t.parent;
         return t != null ? t.name : "arm";
     }
 
