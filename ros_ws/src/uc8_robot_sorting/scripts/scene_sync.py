@@ -9,7 +9,7 @@ from moveit_msgs.msg import CollisionObject
 
 from item_window import ItemWindow
 
-PREFIX = "item_"  # this node never touches any other object, e.g. scene_cube
+PREFIX = ("item_", "obst_")  # this node never touches any other object, e.g. scene_cube
 
 
 def main():
@@ -32,7 +32,9 @@ def main():
                     drop(msg.id)
                 return
             new = msg.id not in window.seen
-            keep = window.update(msg.id, msg.primitive_poses[0].position.y, rospy.get_time())
+            # crossing obstacles leave the belt, so the belt watch window does not apply to them
+            y = msg.primitive_poses[0].position.y if msg.id.startswith("item_") else 0.0
+            keep = window.update(msg.id, y, rospy.get_time())
             if keep:
                 msg.header.stamp = rospy.Time(0)  # Unity stamps are not ROS time
                 scene.add_object(msg)

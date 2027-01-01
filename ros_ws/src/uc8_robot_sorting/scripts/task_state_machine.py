@@ -454,6 +454,8 @@ class TaskStateMachine:
         self.scene_cube("on_pose", ps)
 
     def item_callback(self, msg):
+        if not msg.id.startswith("item_"):  # the belt watchdog only understands belt boxes
+            return
         if msg.operation == CollisionObject.REMOVE:
             self.watchdog.remove(msg.id)
         else:
