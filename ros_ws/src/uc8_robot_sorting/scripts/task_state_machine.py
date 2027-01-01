@@ -32,7 +32,7 @@ from belt_tracker import BeltTracker
 
 from reverse_traj import reverse_to, starts_at, path_clear
 from trial_log import ContactLog, COLUMNS
-from path_list import first_clear, HIGH_Z, VIA
+from path_list import first_clear, back_track, HIGH_Z, VIA
 
 from scene_layout import scene_boxes
 from path_viz import PathViz
@@ -154,6 +154,7 @@ class TaskStateMachine:
         self.trial_counter = 0
         self.csv_path = os.path.expanduser("~/uc8_logs/trials_m3.csv")
         self.cycle_chain = []  # (label, outcome, planner_used) per chain call this cycle
+        self.carry_pub = rospy.Publisher("/uc8/carry_start", String, queue_size=1)
         self.bin_paths = {}  # colour -> outbound path, kept until the node restarts
         os.makedirs(os.path.dirname(self.csv_path), exist_ok=True)
         self.init_csv()
@@ -314,6 +315,48 @@ class TaskStateMachine:
             self.group.allow_replanning(True)
             self.group.set_planner_id(PLANNER_CHAIN[0])
 
+    def execute_watched(self, plan):
+        """Execute, checking the rest of the path against the scene. Returns (ok, stopped_for_obstacle)."""
+        points = plan.joint_trajectory.points
+        done, hit = threading.Event(), []
+        t0 = time.time()
+
+        def watch():
+            while not done.is_set():
+                if not hit:
+                    now = time.time() - t0
+                    ahead = [p for p in points if p.time_from_start.to_sec() >= now]
+                    try:
+                        if any(not self.viz._check(p.positions).valid for p in ahead[::3] + ahead[-1:]):
+                            hit.append(True)
+                            rospy.logwarn(f"[REPLAN] obstacle on the path, stopping at {now:.2f} s")
+                    except Exception as e:  # cannot check: stop rather than drive on blind
+                        hit.append(True)
+                        rospy.logwarn(f"[REPLAN] path check failed, stopping: {e}")
+                if hit:
+                    self.group.stop()  # repeated: a stop sent before execution starts is lost
+                done.wait(0.05)
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            ok = self.group.execute(plan, wait=True)
+        finally:
+            done.set()
+            watcher.join()
+        return ok, bool(hit)
+
+    def back_up(self, plan):
+        """Return to the start of the carry along the part already driven."""
+        back = copy.deepcopy(plan)
+        back.joint_trajectory.points = back_track(
+            plan.joint_trajectory.points, self.group.get_current_joint_values(), rospy.Duration(0.2))
+        if not path_clear([p.positions for p in back.joint_trajectory.points], lambda q: self.viz._check(q).valid):
+            rospy.logwarn("[REPLAN] the way back is blocked")
+            return False
+        rospy.loginfo("[REPLAN] backing up")
+        return len(back.joint_trajectory.points) < 2 or self.group.execute(back, wait=True)
+
     def listed_leg(self, waypoints, colour, speed_factor):
         """Carry to the bin by the first clear path of: normal, higher, around. Hold if none."""
         high = copy.deepcopy(waypoints)
@@ -330,7 +373,11 @@ class TaskStateMachine:
                 rospy.loginfo(f"[PathList] {colour}: took {name}")
                 self.last_plan = self.scale_trajectory_speed(plan, speed_factor)
                 self.viz.planned(self.last_plan)
-                if self.group.execute(self.last_plan, wait=True):
+                self.carry_pub.publish(String(data=colour))  # fake_obstacle.py times itself from this
+                ok, stopped = self.execute_watched(self.last_plan)
+                if stopped and self.back_up(self.last_plan):
+                    continue  # back at the start: choose again
+                if ok and not stopped:
                     self.cycle_chain.append(("MOVE_TO_BIN", "success", "path_" + name))
                     return True
             self.hold.enter("execute_failed" if found else "no_clear_path", [c[0] for c in candidates])
@@ -722,7 +769,7 @@ class TaskStateMachine:
             if saved and not usable:
                 rospy.logwarn(f"[PathCache] {object_type} start state differs, replanning")
             blocked = usable and not self.replay_clear(saved.joint_trajectory.points, object_type)
-            if obstacle:
+            if obstacle or self.running_belt:
                 transit_ok = self.listed_leg(transit_waypoints, object_type, speed_factor)
             elif usable and not blocked:
                 self.last_plan = saved

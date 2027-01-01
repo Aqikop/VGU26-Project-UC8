@@ -7,7 +7,7 @@ import moveit_commander
 import rospy
 from moveit_msgs.msg import CollisionObject
 
-from item_window import ItemWindow
+from item_window import ItemWindow, grow
 
 PREFIX = ("item_", "obst_")  # this node never touches any other object, e.g. scene_cube
 
@@ -37,6 +37,9 @@ def main():
             keep = window.update(msg.id, y, rospy.get_time())
             if keep:
                 msg.header.stamp = rospy.Time(0)  # Unity stamps are not ROS time
+                if msg.id.startswith("obst_"):
+                    shape = msg.primitives[0]
+                    shape.dimensions = grow(shape.type, shape.dimensions)
                 scene.add_object(msg)
                 if new:
                     rospy.loginfo("[scene_sync] added %s", msg.id)

@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 from fake_obstacle import position  # noqa: E402
 
-MID = {"red": (-0.35, 0.275), "yellow": (-0.35, -0.275)}
+MID = {"red": (-0.35, 0.275), "yellow": (-0.35, -0.275), "blue": (0.40, 0.20)}
 
 
 class TestPosition(unittest.TestCase):

@@ -23,3 +23,15 @@ class ItemWindow:
         for i in old:
             del self.seen[i]
         return old
+
+
+OBSTACLE_MARGIN = 0.03  # m on every side; Unity's arm touched a box that MoveIt cleared by about 1 cm
+
+
+def grow(kind, dims, margin=OBSTACLE_MARGIN):
+    """SolidPrimitive dimensions made bigger by `margin` on every side. kind: 1 box, 2 sphere, 3 cylinder."""
+    if kind == 2:  # [radius]
+        return [dims[0] + margin]
+    if kind == 3:  # [height, radius]
+        return [dims[0] + 2 * margin, dims[1] + margin]
+    return [d + 2 * margin for d in dims]
