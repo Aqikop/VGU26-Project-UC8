@@ -367,7 +367,8 @@ class TaskStateMachine:
         via.orientation = self.get_natural_orientation((self.standby_joints[0] + self.bin_joints[colour][0]) / 2)
         candidates = [("normal", waypoints), ("higher", high), ("around", [waypoints[0], via] + waypoints[1:])]
         while not rospy.is_shutdown():
-            found = first_clear(candidates, lambda w: self.group.compute_cartesian_path(w, 0.01, True))
+            found = first_clear(candidates, lambda w: self.group.compute_cartesian_path(w, 0.01, True),
+                                lambda n, f: rospy.loginfo(f"[PathList] {colour}: {n} fraction {f:.4f}"))
             if found:
                 name, plan = found
                 rospy.loginfo(f"[PathList] {colour}: took {name}")

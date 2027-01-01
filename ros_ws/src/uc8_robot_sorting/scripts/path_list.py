@@ -5,10 +5,12 @@ HIGH_Z = 0.70  # tool0 height that carries the cube over a 0.55 m obstacle top
 VIA = {"Red": (-0.22, 0.15), "Blue": (-0.22, 0.15), "Yellow": (-0.22, -0.15)}  # inward of the first leg
 
 
-def first_clear(candidates, plan):
+def first_clear(candidates, plan, log=None):
     """First (name, trajectory) that plan(waypoints) -> (trajectory, fraction) completes, else None."""
     for name, waypoints in candidates:
         trajectory, fraction = plan(waypoints)
+        if log:
+            log(name, fraction)
         if fraction >= 0.999:  # a partial path stops short of the bin
             return name, trajectory
     return None

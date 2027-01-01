@@ -2,6 +2,7 @@
 """Publish obstacles that slide across carry paths, wait, and slide back (new plan, Step 5).
 
   python3 fake_obstacle.py _shape:=sphere _route:=red _speed:=0.1 _hold:=20
+  python3 fake_obstacle.py _route:=red _on_carry:=true _repeat:=true _hold:=20
   python3 fake_obstacle.py _shape:=random _at:=random _route:=all _seed:=1 _hold:=60
 """
 import math
@@ -63,6 +64,7 @@ def main():
 
     on_carry = rospy.get_param("~on_carry", False)  # appear while the arm carries to this bin
     delay = float(rospy.get_param("~delay", 0.3))
+    repeat = rospy.get_param("~repeat", False)  # with on_carry: come back on every matching carry
     start_d = float(rospy.get_param("~start", 0.0 if on_carry else START_D))  # 0 = appear on the path
     obstacles = []  # (route, spot, height, message)
     for i, route in enumerate(routes):
@@ -79,32 +81,35 @@ def main():
 
     pub = rospy.Publisher("/uc8/items", CollisionObject, queue_size=10)
     rospy.sleep(1.0)  # let subscribers connect
-    if on_carry:
-        from std_msgs.msg import String
-        rospy.loginfo("[OBSTACLE] waiting for the arm to carry to %s", route_param)
-        while rospy.wait_for_message("/uc8/carry_start", String).data.lower() != routes[0]:
-            pass
-        rospy.sleep(delay)
-        rospy.loginfo("[OBSTACLE] appearing")
-    rate, start = rospy.Rate(10), rospy.Time.now()
-    while not rospy.is_shutdown():
-        t = (rospy.Time.now() - start).to_sec()
-        if position(routes[0], t, speed, hold, start_d) is None:  # all share the same timing
+    while True:
+        if on_carry:
+            from std_msgs.msg import String
+            rospy.loginfo("[OBSTACLE] waiting for the arm to carry to %s", route_param)
+            while rospy.wait_for_message("/uc8/carry_start", String).data.lower() != routes[0]:
+                pass
+            rospy.sleep(delay)
+            rospy.loginfo("[OBSTACLE] appearing")
+        rate, start = rospy.Rate(10), rospy.Time.now()
+        while not rospy.is_shutdown():
+            t = (rospy.Time.now() - start).to_sec()
+            if position(routes[0], t, speed, hold, start_d) is None:  # all share the same timing
+                break
+            for route, at, height, msg in obstacles:
+                centre = Pose()
+                centre.position.x, centre.position.y = position(route, t, speed, hold, start_d, at=at)
+                centre.position.z = TOP_Z - height / 2
+                centre.orientation.w = 1.0
+                msg.header.stamp = rospy.Time.now()
+                msg.operation = CollisionObject.ADD
+                msg.primitive_poses = [centre]
+                pub.publish(msg)
+            rate.sleep()
+        for _, _, _, msg in obstacles:  # a new message: msg keeps its shape for next time
+            pub.publish(CollisionObject(header=msg.header, id=msg.id, operation=CollisionObject.REMOVE))
+        rospy.loginfo("[OBSTACLE] gone")
+        rospy.sleep(0.5)  # let the REMOVE go out before exit
+        if not (on_carry and repeat) or rospy.is_shutdown():
             break
-        for route, at, height, msg in obstacles:
-            centre = Pose()
-            centre.position.x, centre.position.y = position(route, t, speed, hold, start_d, at=at)
-            centre.position.z = TOP_Z - height / 2
-            centre.orientation.w = 1.0
-            msg.header.stamp = rospy.Time.now()
-            msg.operation = CollisionObject.ADD
-            msg.primitive_poses = [centre]
-            pub.publish(msg)
-        rate.sleep()
-    for _, _, _, msg in obstacles:
-        msg.operation, msg.primitives, msg.primitive_poses = CollisionObject.REMOVE, [], []
-        pub.publish(msg)
-    rospy.sleep(0.5)  # let the REMOVE go out before exit
 
 
 if __name__ == "__main__":
