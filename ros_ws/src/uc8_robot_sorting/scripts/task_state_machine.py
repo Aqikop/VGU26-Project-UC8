@@ -19,7 +19,7 @@ import rospy
 import moveit_commander
 import tf.transformations as tf_trans
 from geometry_msgs.msg import Pose, PoseStamped, Point, Quaternion
-from std_msgs.msg import String, Bool
+from std_msgs.msg import String, Bool, Empty
 from std_srvs.srv import Trigger, TriggerResponse
 from planner_chain import plan_transit, PLANNER_CHAIN
 from hold import HoldGate, hold_while, CUBE_HELD
@@ -174,7 +174,12 @@ class TaskStateMachine:
         if self.running_belt:
             rospy.Subscriber("/uc8/target_pose_stamped", PoseStamped, self.stamped_pose_callback, queue_size=5)
             rospy.Subscriber("/uc8/target_type", String, self.type_callback, queue_size=5)
-            rospy.Subscriber("/uc8/items", CollisionObject, self.item_callback, queue_size=50)
+            # ~watchdog:=false is for the control run only: the watchdog sees no items
+            if rospy.get_param("~watchdog", True):
+                rospy.Subscriber("/uc8/items", CollisionObject, self.item_callback, queue_size=50)
+            else:
+                rospy.logwarn("[WATCHDOG] OFF: the arm will not react to items")
+            self.descent_pub = rospy.Publisher("/uc8/descent_start", Empty, queue_size=1)
         else:
             rospy.Subscriber("/detected_object_pose", Pose, self.pose_callback, queue_size=5)
             rospy.Subscriber("/detected_object_type", String, self.type_callback, queue_size=5)
@@ -474,6 +479,7 @@ class TaskStateMachine:
 
         watcher = threading.Thread(target=watch)
         watcher.start()
+        self.descent_pub.publish(Empty())  # Unity times the intruder item from this
         try:
             ok = self.group.execute(plan, wait=True)
         finally:

@@ -17,6 +17,8 @@ public class ItemSpawner : MonoBehaviour
 {
     public bool spawnItems = false;
     public float intervalSeconds = 12f;
+    public bool intruderOnDescent = false;  // one tall item each time the arm starts its descent
+    public float intruderAhead = 0.06f;     // metres upstream of the pick plane, just ahead of the cube
 
     // watch window: Unity x = -ROS y. shortcut: belt assumed to run along +x
     private const float StartX = -0.60f, EndX = 0.40f, BeltZ = -0.60f, BeltTop = 0.15f;
@@ -43,14 +45,24 @@ public class ItemSpawner : MonoBehaviour
         conveyor = FindObjectOfType<ConveyorController>();
         ros = ROSConnection.GetOrCreateInstance();
         ros.RegisterPublisher<CollisionObjectMsg>(Topic);
+        ros.Subscribe<EmptyMsg>("/uc8/descent_start", _ =>
+        {
+            if (!intruderOnDescent) return;
+            Spawn(Variants[1], -intruderAhead);  // tall; Unity x = -ROS y
+            nextPublish = 0f;                    // publish it on the next physics step
+        });
     }
 
     private void FixedUpdate()
     {
         if (conveyor == null) return;
-        if (!spawnItems) { for (int i = items.Count - 1; i >= 0; i--) Remove(i); return; }
+        if (!spawnItems && !intruderOnDescent) { for (int i = items.Count - 1; i >= 0; i--) Remove(i); return; }
 
-        if (Time.time >= nextSpawn && SpawnClear()) Spawn();
+        if (spawnItems && Time.time >= nextSpawn && SpawnClear())
+        {
+            Spawn(Variants[count % Variants.Length], StartX);
+            nextSpawn = Time.time + intervalSeconds;
+        }
 
         float step = conveyor.IsRunning ? conveyor.Speed * Time.fixedDeltaTime : 0f;
         for (int i = items.Count - 1; i >= 0; i--)
@@ -76,17 +88,15 @@ public class ItemSpawner : MonoBehaviour
         return true;
     }
 
-    private void Spawn()
+    private void Spawn(Vector2 v, float x)
     {
-        Vector2 v = Variants[count % Variants.Length];
         GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(box.GetComponent<Collider>());
         box.name = "item_" + (++count);
         box.transform.localScale = new Vector3(v.x, v.y, v.x);
-        box.transform.position = new Vector3(StartX, BeltTop + v.y / 2f, BeltZ);
+        box.transform.position = new Vector3(x, BeltTop + v.y / 2f, BeltZ);
         box.GetComponent<Renderer>().material.color = new Color(0.6f, 0.2f, 0.8f);
         items.Add((box.name, box));
-        nextSpawn = Time.time + intervalSeconds;
     }
 
     private void Remove(int i)
