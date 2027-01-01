@@ -18,7 +18,8 @@ public class ItemSpawner : MonoBehaviour
     public bool spawnItems = false;
     public float intervalSeconds = 12f;
     public bool intruderOnDescent = false;  // one tall item each time the arm starts its descent
-    public float intruderAhead = 0.06f;     // metres upstream of the pick plane, just ahead of the cube
+    public float intruderAhead = 0.05f;     // metres upstream of the pick plane, just ahead of the cube
+    public float intruderDelay = 0.30f;     // seconds after the descent starts
 
     // watch window: Unity x = -ROS y. shortcut: belt assumed to run along +x
     private const float StartX = -0.60f, EndX = 0.40f, BeltZ = -0.60f, BeltTop = 0.15f;
@@ -48,9 +49,14 @@ public class ItemSpawner : MonoBehaviour
         ros.Subscribe<EmptyMsg>("/uc8/descent_start", _ =>
         {
             if (!intruderOnDescent) return;
-            Spawn(Variants[1], -intruderAhead);  // tall; Unity x = -ROS y
-            nextPublish = 0f;                    // publish it on the next physics step
+            Invoke(nameof(SpawnIntruder), intruderDelay);
         });
+    }
+
+    private void SpawnIntruder()
+    {
+        Spawn(Variants[1], -intruderAhead);  // tall; Unity x = -ROS y
+        nextPublish = 0f;                    // publish it on the next physics step
     }
 
     private void FixedUpdate()
