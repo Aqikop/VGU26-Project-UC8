@@ -17,6 +17,7 @@ public class ContactLogger : MonoBehaviour
 
     private ROSConnection ros;
     private ItemSpawner spawner;
+    private ObstacleViewer viewer;
     private Transform tool, left, right;
     private Collider[] wrist = new Collider[0];
     private readonly Dictionary<string, (float gap, string part)> worst = new Dictionary<string, (float, string)>();
@@ -40,7 +41,8 @@ public class ContactLogger : MonoBehaviour
         if (tool != null) return true;
         UR10eController arm = FindObjectOfType<UR10eController>();
         spawner = FindObjectOfType<ItemSpawner>();
-        if (arm == null || spawner == null) return false;
+        viewer = FindObjectOfType<ObstacleViewer>();
+        if (arm == null || spawner == null || viewer == null) return false;
 
         Transform found = null, wrist1 = null;
         foreach (Transform t in arm.transform.root.GetComponentsInChildren<Transform>())
@@ -69,7 +71,9 @@ public class ContactLogger : MonoBehaviour
         Bounds gripper = new Bounds(tool.position + down * (Length / 2f),
             Abs(across) * Width + Abs(down) * Length + Abs(depth) * Depth);
 
-        foreach (var item in spawner.Items)
+        var all = new List<(string id, GameObject box)>(spawner.Items);
+        all.AddRange(viewer.Items);
+        foreach (var item in all)
         {
             Bounds box = item.box.GetComponent<Renderer>().bounds;
             Check(item.id, box, gripper, "gripper");
