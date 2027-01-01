@@ -32,6 +32,7 @@ from belt_tracker import BeltTracker
 
 from reverse_traj import reverse_to, starts_at, path_clear
 from trial_log import ContactLog, COLUMNS
+from path_list import first_clear, HIGH_Z, VIA
 
 from scene_layout import scene_boxes
 from path_viz import PathViz
@@ -312,6 +313,31 @@ class TaskStateMachine:
         finally:
             self.group.allow_replanning(True)
             self.group.set_planner_id(PLANNER_CHAIN[0])
+
+    def listed_leg(self, waypoints, colour, speed_factor):
+        """Carry to the bin by the first clear path of: normal, higher, around. Hold if none."""
+        high = copy.deepcopy(waypoints)
+        for w in high[:-1]:  # the last point is the drop into the bin
+            w.position.z = HIGH_Z
+        via = copy.deepcopy(waypoints[0])
+        via.position.x, via.position.y = VIA[colour]
+        via.orientation = self.get_natural_orientation((self.standby_joints[0] + self.bin_joints[colour][0]) / 2)
+        candidates = [("normal", waypoints), ("higher", high), ("around", [waypoints[0], via] + waypoints[1:])]
+        while not rospy.is_shutdown():
+            found = first_clear(candidates, lambda w: self.group.compute_cartesian_path(w, 0.01, True))
+            if found:
+                name, plan = found
+                rospy.loginfo(f"[PathList] {colour}: took {name}")
+                self.last_plan = self.scale_trajectory_speed(plan, speed_factor)
+                self.viz.planned(self.last_plan)
+                if self.group.execute(self.last_plan, wait=True):
+                    self.cycle_chain.append(("MOVE_TO_BIN", "success", "path_" + name))
+                    return True
+            self.hold.enter("execute_failed" if found else "no_clear_path", [c[0] for c in candidates])
+            rospy.logerr(f"HOLD at MOVE_TO_BIN: {self.hold.reason}. Call /uc8/reset_hold to retry.")
+            while self.hold.holding and not rospy.is_shutdown():
+                rospy.sleep(0.2)
+        raise RuntimeError("shutdown while holding at MOVE_TO_BIN")
 
     def replay_clear(self, points, label):
         """Check a stored path against the scene as it is now."""
@@ -690,12 +716,15 @@ class TaskStateMachine:
             speed_factor = 2.2 if object_type == "Blue" else self.speed_multiplier
             self.last_plan = None
             self.viz.direct(self.bin_joints.get(object_type, self.bin_joints["Yellow"]))
+            obstacle = any(n.startswith("obst_") for n in self.scene.get_known_object_names())
             saved = self.bin_paths.get(object_type)
             usable = bool(saved) and starts_at(saved.joint_trajectory.points, self.group.get_current_joint_values())
             if saved and not usable:
                 rospy.logwarn(f"[PathCache] {object_type} start state differs, replanning")
             blocked = usable and not self.replay_clear(saved.joint_trajectory.points, object_type)
-            if usable and not blocked:
+            if obstacle:
+                transit_ok = self.listed_leg(transit_waypoints, object_type, speed_factor)
+            elif usable and not blocked:
                 self.last_plan = saved
                 self.viz.planned(saved)
                 transit_ok = self.group.execute(saved, wait=True)
