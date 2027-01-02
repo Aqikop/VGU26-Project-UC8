@@ -327,9 +327,12 @@ class TaskStateMachine:
                     now = time.time() - t0
                     ahead = [p for p in points if p.time_from_start.to_sec() >= now]
                     try:
-                        if any(not self.viz._check(p.positions).valid for p in ahead[::3] + ahead[-1:]):
+                        checks = (self.viz._check(p.positions) for p in ahead[::3] + ahead[-1:])
+                        bad = next((r for r in checks if not r.valid), None)
+                        if bad is not None:
                             hit.append(True)
-                            rospy.logwarn(f"[REPLAN] obstacle on the path, stopping at {now:.2f} s")
+                            pairs = sorted({f"{c.contact_body_1}/{c.contact_body_2}" for c in bad.contacts})
+                            rospy.logwarn(f"[REPLAN] obstacle on the path, stopping at {now:.2f} s, touching {pairs}")
                     except Exception as e:  # cannot check: stop rather than drive on blind
                         hit.append(True)
                         rospy.logwarn(f"[REPLAN] path check failed, stopping: {e}")
@@ -357,6 +360,20 @@ class TaskStateMachine:
         rospy.loginfo("[REPLAN] backing up")
         return len(back.joint_trajectory.points) < 2 or self.group.execute(back, wait=True)
 
+    def log_path(self, colour, name, fraction, waypoints):
+        rospy.loginfo(f"[PathList] {colour}: {name} fraction {fraction:.4f}")
+        if fraction >= 0.999:
+            return
+        full, _ = self.group.compute_cartesian_path(waypoints, 0.01, avoid_collisions=False)  # only checked, never run
+        points = full.joint_trajectory.points
+        for i, point in enumerate(points):
+            result = self.viz._check(point.positions)
+            if not result.valid:
+                pairs = sorted({f"{c.contact_body_1}/{c.contact_body_2}" for c in result.contacts})
+                rospy.loginfo(f"[PathList] {colour}: {name} blocked at point {i} of {len(points)}, touching {pairs}")
+                return
+        rospy.loginfo(f"[PathList] {colour}: {name} short, but no touch in {len(points)} points")
+
     def listed_leg(self, waypoints, colour, speed_factor):
         """Carry to the bin by the first clear path of: normal, higher, around. Hold if none."""
         high = copy.deepcopy(waypoints)
@@ -366,9 +383,17 @@ class TaskStateMachine:
         via.position.x, via.position.y = VIA[colour]
         via.orientation = self.get_natural_orientation((self.standby_joints[0] + self.bin_joints[colour][0]) / 2)
         candidates = [("normal", waypoints), ("higher", high), ("around", [waypoints[0], via] + waypoints[1:])]
+        if colour == "Blue":  # same bin, round the other side of the base
+            side = []
+            for x, y, turn in ((-0.10, -0.55, 1.7077), (0.30, -0.40, 2.53)):
+                w = copy.deepcopy(waypoints[0])
+                w.position.x, w.position.y = x, y
+                w.orientation = self.get_natural_orientation(turn)
+                side.append(w)
+            candidates.append(("mirror", [waypoints[0]] + side + waypoints[-2:]))
         while not rospy.is_shutdown():
             found = first_clear(candidates, lambda w: self.group.compute_cartesian_path(w, 0.01, True),
-                                lambda n, f: rospy.loginfo(f"[PathList] {colour}: {n} fraction {f:.4f}"))
+                                lambda n, f: self.log_path(colour, n, f, dict(candidates)[n]))
             if found:
                 name, plan = found
                 rospy.loginfo(f"[PathList] {colour}: took {name}")
