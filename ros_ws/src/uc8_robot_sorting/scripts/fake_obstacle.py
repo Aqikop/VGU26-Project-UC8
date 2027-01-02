@@ -71,7 +71,7 @@ def main():
     def roll(n):  # n = how many times it has appeared before
         obstacles = []  # (route, spot, height, message)
         for i, route in enumerate(routes):
-            shape, at = pick_random(seed + 1000 * n + i, rospy.get_param("~shape", "small_box"), rospy.get_param("~at", 0.5))
+            shape, at = pick_random(seed + 1000 * n + i, rospy.get_param("~shape", "small_box"), rospy.get_param("~at_" + route, rospy.get_param("~at", 0.5)))
             dims, height = SHAPES[shape]
             kind = {"cylinder": SolidPrimitive.CYLINDER, "sphere": SolidPrimitive.SPHERE}.get(shape, SolidPrimitive.BOX)
             msg = CollisionObject()
