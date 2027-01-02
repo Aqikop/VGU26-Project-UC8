@@ -320,6 +320,9 @@ class TaskStateMachine:
         points = plan.joint_trajectory.points
         done, hit = threading.Event(), []
         t0 = time.time()
+        if not rospy.get_param("~watchdog", True):  # control run: drive blind, a hit is expected
+            rospy.logwarn("[REPLAN] watch OFF: the arm will not react while carrying")
+            return self.group.execute(plan, wait=True), False
 
         def watch():
             while not done.is_set():
